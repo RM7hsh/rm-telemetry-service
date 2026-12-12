@@ -1,0 +1,31 @@
+replicaCount: 2
+
+image:
+  repository: git.lab.rm.se/rm-cloud/rm-telemetry-service
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+gateway:
+  enabled: true
+  hostname: "api.lab.rm.se"
+  gatewayName: "rm-gateway"
+  gatewayNamespace: "gateway-system"
+
+env:
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector-opentelemetry-collector.observability.svc.cluster.local:4318"
+  REDIS_ADDR: "valkey.telemetry.svc.cluster.local:6379"
+
+secretRef:
+  name: telemetry-pg-app
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 300m
+    memory: 256Mi

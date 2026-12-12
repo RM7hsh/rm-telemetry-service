@@ -1,0 +1,45 @@
+name: Build, Scan, Sign and GitOps Deploy
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+env:
+  REGISTRY: git.lab.rm.se
+  IMAGE_NAME: rm-cloud/rm-telemetry-service
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - name: Run unit tests and race detector
+        run: go test -race -v ./...
+
+  build-sign-push:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and push rootless OCI image via BuildKit/Kaniko
+        run: |
+          TAG="${GITHUB_SHA::8}"
+          echo "Building ${REGISTRY}/${IMAGE_NAME}:${TAG}"
+          /kaniko/executor \
+            --context="${PWD}" \
+            --dockerfile="${PWD}/Dockerfile" \
+            --destination="${REGISTRY}/${IMAGE_NAME}:${TAG}" \
+            --destination="${REGISTRY}/${IMAGE_NAME}:latest" \
+            --cache=true
+      - name: Vulnerability scan with Trivy
+        run: trivy image --exit-code 1 --severity CRITICAL "${REGISTRY}/${IMAGE_NAME}:${GITHUB_SHA::8}"
+      - name: Sign image with Cosign
+        env:
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: cosign sign --yes --key env://COSIGN_KEY "${REGISTRY}/${IMAGE_NAME}:${GITHUB_SHA::8}"
