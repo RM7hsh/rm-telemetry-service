@@ -90,43 +90,7 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
-func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	shutdownTracer := initTracer(ctx, logger)
-	defer func() { _ = shutdownTracer(context.Background()) }()
-
-	var db *pgxpool.Pool
-	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
-		pool, err := pgxpool.New(ctx, dsn)
-		if err != nil {
-			logger.Error("postgres connect failed", "err", err)
-			os.Exit(1)
-		}
-		defer pool.Close()
-		_, err = pool.Exec(ctx, `
-			CREATE TABLE IF NOT EXISTS telemetry_events (
-				id BIGSERIAL PRIMARY KEY,
-				device_id TEXT NOT NULL,
-				event_type TEXT NOT NULL,
-				payload TEXT NOT NULL,
-				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-			);`)
-		if err != nil {
-			logger.Error("schema migration failed", "err", err)
-			os.Exit(1)
-		}
-		db = pool
-	}
-
-	var rdb *redis.Client
-	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
-		rdb = redis.NewClient(&redis.Options{Addr: redisAddr})
-		defer func() { _ = rdb.Close() }()
-	}
-
+func newRouter(logger *slog.Logger, db *pgxpool.Pool, rdb *redis.Client) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -205,13 +169,53 @@ func main() {
 		}
 	})
 
-	instrumented := otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		mux.ServeHTTP(rec, r)
 		httpRequestsTotal.WithLabelValues(r.Method, r.URL.Path, strconv.Itoa(rec.status)).Inc()
 		httpRequestDuration.WithLabelValues(r.Method, r.URL.Path).Observe(time.Since(start).Seconds())
 	}), "http-server")
+}
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	shutdownTracer := initTracer(ctx, logger)
+	defer func() { _ = shutdownTracer(context.Background()) }()
+
+	var db *pgxpool.Pool
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		pool, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			logger.Error("postgres connect failed", "err", err)
+			os.Exit(1)
+		}
+		defer pool.Close()
+		_, err = pool.Exec(ctx, `
+			CREATE TABLE IF NOT EXISTS telemetry_events (
+				id BIGSERIAL PRIMARY KEY,
+				device_id TEXT NOT NULL,
+				event_type TEXT NOT NULL,
+				payload TEXT NOT NULL,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);`)
+		if err != nil {
+			logger.Error("schema migration failed", "err", err)
+			os.Exit(1)
+		}
+		db = pool
+	}
+
+	var rdb *redis.Client
+	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
+		rdb = redis.NewClient(&redis.Options{Addr: redisAddr})
+		defer func() { _ = rdb.Close() }()
+	}
+
+	instrumented := newRouter(logger, db, rdb)
 
 	port := os.Getenv("PORT")
 	if port == "" {
